@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Truth Analyzer</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #07100b; color: #f2fff5; font-family: Arial, sans-serif; }
+header { padding: 18px 15px; display:flex; align-items:center; justify-content:space-between; gap:10px; border-bottom:1px solid #254832; }
+.logo { font-size:19px; font-weight:bold; color:#65f59b; }
+.version { font-size:10px; background:#153b26; color:#65f59b; padding:7px; border-radius:6px; text-align:center; }
+main { padding:14px; max-width:650px; margin:auto; }
+h2 { font-size:16px; margin:12px 0; }
+.camera { background:#102219; border:1px solid #287447; border-radius:15px; overflow:hidden; position:relative; }
+video { display:block; width:100%; aspect-ratio:4/3; object-fit:cover; background:#020805; }
+.camera-label { position:absolute; top:10px; left:10px; background:#07150c; padding:7px 10px; border-radius:8px; font-size:11px; color:#6bf3a0; }
+.placeholder { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; flex-direction:column; color:#72a987; gap:10px; pointer-events:none; }
+.placeholder strong { font-size:35px; }
+.grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:13px; }
+.panel { background:#101d15; border:1px solid #284c35; border-radius:12px; padding:13px; min-width:0; }
+.panel small { color:#91b99e; font-size:11px; }
+.status { color:#ffbd65; font-size:13px; margin-top:8px; overflow-wrap:anywhere; }
+.status.active { color:#6bf3a0; }
+.value { color:#6bf3a0; font-size:17px; font-weight:bold; margin-top:8px; }
+button { width:100%; padding:13px; border:1px solid #398d59; border-radius:9px; background:#153b26; color:#79f5a7; font-size:14px; font-weight:bold; margin-top:9px; cursor:pointer; }
+button:disabled { opacity:.5; cursor:not-allowed; }
+button:focus-visible { outline:2px solid #a2ffc3; outline-offset:2px; }
+button.stop { background:#482025; border-color:#a74756; color:#ff9ba6; }
+.primary { background:#1b9b57; color:white; border:0; }
+.notice { background:#17251b; border-left:3px solid #6bf3a0; padding:12px; margin-top:14px; border-radius:7px; color:#b9d9c3; font-size:12px; line-height:1.6; }
+.diagnostics { background:#17251b; border:1px solid #284c35; border-radius:10px; padding:12px; margin-top:14px; color:#b9d9c3; font-size:12px; line-height:1.6; }
+.diagnostics strong { color:#f2fff5; }
+.diagnostics p { margin:5px 0 0; }
+.diagnostics.warning { border-color:#b28247; color:#ffcf94; }
+footer { text-align:center; padding:20px; color:#6d9278; font-size:11px; line-height:1.6; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">◉ AI TRUTH ANALYZER</div>
+  <div class="version">EDUCATION V1.1</div>
+</header>
+<main>
+<h2>LIVE BEHAVIOR MONITORING</h2>
+<div class="camera">
+  <video id="video" autoplay muted playsinline></video>
+  <div class="placeholder" id="placeholder">
+    <strong>◉</strong><span>Kamera belum aktif</span>
+  </div>
+  <div class="camera-label" id="cameraLabel">● CAMERA OFF</div>
+</div>
+<div class="grid">
+  <div class="panel"><small>CAMERA STATUS</small><div class="status" id="cameraStatus" role="status">Belum aktif</div></div>
+  <div class="panel"><small>MICROPHONE STATUS</small><div class="status" id="micStatus" role="status">Belum aktif</div></div>
+  <div class="panel"><small>VOICE LEVEL</small><div class="value" id="voiceLevel">— dBFS</div></div>
+  <div class="panel"><small>SESSION TIMER</small><div class="value" id="timer">00:00</div></div>
+</div>
+
+<div class="diagnostics" id="diagnosticBox" role="status">
+  <strong>PEMERIKSAAN AKSES PERANGKAT</strong>
+  <p id="diagnosticText">Memeriksa browser…</p>
+</div>
+
+<h2>DEVICE CONTROL</h2>
+<button id="cameraButton" type="button">AKTIFKAN KAMERA</button>
+<button id="micButton" type="button">AKTIFKAN MIKROFON</button>
+
+<h2>OBSERVATION SESSION</h2>
+<button class="primary" id="sessionButton" type="button">MULAI OBSERVASI</button>
+<button class="stop" id="stopButton" type="button">HENTIKAN SEMUA</button>
+
+<div class="notice">
+  <b>Catatan edukasi dan privasi:</b><br>
+  Gunakan kamera dan mikrofon hanya dengan persetujuan orang yang diamati.
+  Aplikasi ini menampilkan video langsung dan tingkat sinyal suara, bukan
+  alat pendeteksi kebohongan. Perubahan ekspresi, gerakan tubuh, atau suara
+  bukan bukti seseorang berbohong. Nilai dBFS merupakan tingkat sinyal digital,
+  bukan pengukuran tingkat kebisingan fisik dalam dB SPL.
+</div>
+</main>
+<footer>
+AI TRUTH ANALYZER · EDUCATIONAL EDITION<br>
+Pemrosesan perangkat lokal · Tidak merekam atau mengunggah media
+</footer>
+
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+
+let cameraStream = null;
+let micStream = null;
+let audioContext = null;
+let analyser = null;
+let audioFrame = null;
+let cameraPending = false;
+let micPending = false;
+let cameraToken = 0;
+let micToken = 0;
+let sessionActive = false;
+let startTime = 0;
+let timerInterval = null;
+
+function closeTracks(stream) {
+  if (stream) stream.getTracks().forEach(track => track.stop());
+}
+
+function closeAudio(context) {
+  if (context && context.state !== 'closed') {
+    context.close().catch(() => {});
+  }
+}
+
+function policyAllows(feature) {
+  try {
+    const policy = document.permissionsPolicy || document.featurePolicy;
+    if (policy && typeof policy.allowsFeature === 'function') {
+      return policy.allowsFeature(feature);
+    }
+  } catch (_) {}
+  return null;
+}
+
+function accessProblem(feature) {
+  if (!window.isSecureContext) {
+    return 'Halaman tidak aman. Buka alamat HTTPS langsung di Chrome.';
+  }
+  if (!navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function') {
+    return 'Browser tidak menyediakan akses perangkat. Buka halaman HTTPS di Chrome.';
+  }
+  if (policyAllows(feature) === false) {
+    return 'Akses diblokir oleh kebijakan halaman (Permissions Policy). Buka website HTTPS langsung, bukan di iframe atau Google Apps Script.';
+  }
+  if (feature === 'microphone' && !(window.AudioContext || window.webkitAudioContext)) {
+    return 'Browser tidak mendukung pengukur sinyal suara Web Audio.';
+  }
+  return '';
+}
+
+function inspectEnvironment() {
+  const cameraProblem = accessProblem('camera');
+  const micProblem = accessProblem('microphone');
+  el('diagnosticBox').classList.toggle('warning', !!(cameraProblem || micProblem));
+  if (cameraProblem || micProblem) {
+    const messages = [];
+    if (cameraProblem) messages.push('Kamera: ' + cameraProblem);
+    if (micProblem && micProblem !== cameraProblem) messages.push('Mikrofon: ' + micProblem);
+    el('diagnosticText').textContent = messages.join(' ');
+  } else if (window.self !== window.top) {
+    el('diagnosticText').textContent = 'Halaman berada di dalam iframe. Jika akses ditolak, buka URL website HTTPS secara langsung di Chrome.';
+  } else {
+    el('diagnosticText').textContent = 'Konteks aman dan API perangkat tersedia. Tekan tombol perangkat, lalu pilih Izinkan jika browser meminta izin.';
+  }
+}
+
+function explainError(error, feature) {
+  const prefix = feature === 'camera' ? 'Kamera' : 'Mikrofon';
+  const blocked = accessProblem(feature);
+  if (blocked) return blocked;
+  switch (error && error.name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'Izin ' + prefix.toLowerCase() + ' ditolak. Periksa izin situs Chrome dan izin aplikasi Chrome di pengaturan Android. Jika dibuka dari iframe, buka URL HTTPS langsung.';
+    case 'NotFoundError':
+      return prefix + ' tidak ditemukan pada perangkat.';
+    case 'NotReadableError':
+    case 'AbortError':
+      return prefix + ' tidak dapat digunakan. Tutup aplikasi lain yang memakai perangkat, lalu coba lagi.';
+    case 'OverconstrainedError':
+      return 'Pengaturan perangkat tidak didukung. Coba perangkat atau browser lain.';
+    case 'NotSupportedError':
+      return 'Fitur ini tidak didukung oleh browser.';
+    default:
+      return prefix + ' gagal dibuka: ' + ((error && error.message) || 'Kesalahan tidak diketahui');
+  }
+}
+
+function setStatus(id, message, active = false) {
+  el(id).textContent = message;
+  el(id).classList.toggle('active', active);
+}
+
+function reportError(feature, error) {
+  setStatus(feature === 'camera' ? 'cameraStatus' : 'micStatus', 'Gagal diakses');
+  el('diagnosticBox').classList.add('warning');
+  el('diagnosticText').textContent = explainError(error, feature);
+}
+
+function stopCamera() {
+  ++cameraToken;
+  cameraPending = false;
+  closeTracks(cameraStream);
+  cameraStream = null;
+  el('video').srcObject = null;
+  el('placeholder').style.display = 'flex';
+  el('cameraLabel').textContent = '● CAMERA OFF';
+  setStatus('cameraStatus', 'Nonaktif');
+  el('cameraButton').textContent = 'AKTIFKAN KAMERA';
+  el('cameraButton').disabled = false;
+}
+
+async function toggleCamera() {
+  if (cameraPending) return;
+  if (cameraStream) { stopCamera(); return; }
+
+  const problem = accessProblem('camera');
+  if (problem) {
+    reportError('camera', new Error(problem));
+    return;
+  }
+
+  const token = ++cameraToken;
+  cameraPending = true;
+  el('cameraButton').disabled = true;
+  setStatus('cameraStatus', 'Meminta izin…');
+
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'user' }, width: { ideal:1280 }, height: { ideal:720 } },
+      audio: false
+    });
+
+    if (token !== cameraToken) { closeTracks(stream); return; }
+    cameraStream = stream;
+    el('video').srcObject = stream;
+    stream.getVideoTracks().forEach(track => track.addEventListener('ended', () => {
+      if (cameraStream === stream) stopCamera();
+    }));
+    await el('video').play();
+    if (token !== cameraToken) return;
+
+    el('placeholder').style.display = 'none';
+    setStatus('cameraStatus', '● Aktif', true);
+    el('cameraLabel').textContent = '● CAMERA LIVE';
+    el('cameraButton').textContent = 'MATIKAN KAMERA';
+    inspectEnvironment();
+  } catch (error) {
+    closeTracks(stream);
+    if (token !== cameraToken) return;
+    stopCamera();
+    reportError('camera', error);
+  } finally {
+    if (token === cameraToken) {
+      cameraPending = false;
+      el('cameraButton').disabled = false;
+    }
+  }
+}
+
+function stopMic() {
+  ++micToken;
+  micPending = false;
+  if (audioFrame !== null) cancelAnimationFrame(audioFrame);
+  audioFrame = null;
+  closeTracks(micStream);
+  micStream = null;
+  closeAudio(audioContext);
+  audioContext = null;
+  analyser = null;
+  setStatus('micStatus', 'Nonaktif');
+  el('micButton').textContent = 'AKTIFKAN MIKROFON';
+  el('micButton').disabled = false;
+  el('voiceLevel').textContent = '— dBFS';
+}
+
+async function toggleMic() {
+  if (micPending) return;
+  if (micStream) { stopMic(); return; }
+
+  const problem = accessProblem('microphone');
+  if (problem) {
+    reportError('microphone', new Error(problem));
+    return;
+  }
+
+  const token = ++micToken;
+  micPending = true;
+  el('micButton').disabled = true;
+  setStatus('micStatus', 'Meminta izin…');
+  let context = null;
+  let stream = null;
+  try {
+    const AudioClass = window.AudioContext || window.webkitAudioContext;
+    context = new AudioClass();
+    audioContext = context;
+    // Memulai AudioContext saat pengguna benar-benar menekan tombol.
+    const resumeResult = context.resume().then(() => null, error => error);
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation:true, noiseSuppression:true },
+      video: false
+    });
+    if (token !== micToken) { closeTracks(stream); closeAudio(context); return; }
+    micStream = stream;
+    const resumeError = await resumeResult;
+    if (token !== micToken) return;
+    if (resumeError) throw resumeError;
+
+    const source = context.createMediaStreamSource(stream);
+    analyser = context.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    stream.getAudioTracks().forEach(track => track.addEventListener('ended', () => {
+      if (micStream === stream) stopMic();
+    }));
+    setStatus('micStatus', '● Aktif', true);
+    el('micButton').textContent = 'MATIKAN MIKROFON';
+    inspectEnvironment();
+    measureAudio();
+  } catch (error) {
+    closeTracks(stream);
+    closeAudio(context);
+    if (token !== micToken) return;
+    stopMic();
+    reportError('microphone', error);
+  } finally {
+    if (token === micToken) {
+      micPending = false;
+      el('micButton').disabled = false;
+    }
+  }
+}
+
+function measureAudio() {
+  if (!analyser) return;
+  const data = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(data);
+  let sum = 0;
+  for (const value of data) sum += value * value;
+  const rms = Math.sqrt(sum / data.length);
+  const db = rms > 0 ? 20 * Math.log10(rms) : -Infinity;
+  el('voiceLevel').textContent = Math.max(-60, Math.min(0, db)).toFixed(1) + ' dBFS';
+  audioFrame = requestAnimationFrame(measureAudio);
+}
+
+function updateTimer() {
+  const seconds = Math.floor((Date.now() - startTime) / 1000);
+  el('timer').textContent = String(Math.floor(seconds / 60)).padStart(2, '0') + ':' +
+    String(seconds % 60).padStart(2, '0');
+}
+
+function toggleSession() {
+  if (sessionActive) { stopSession(); return; }
+  sessionActive = true;
+  startTime = Date.now();
+  updateTimer();
+  timerInterval = setInterval(updateTimer, 250);
+  el('sessionButton').textContent = 'HENTIKAN OBSERVASI';
+}
+
+function stopSession() {
+  sessionActive = false;
+  if (timerInterval !== null) clearInterval(timerInterval);
+  timerInterval = null;
+  el('sessionButton').textContent = 'MULAI OBSERVASI';
+}
+
+function stopAll() {
+  stopSession();
+  stopCamera();
+  stopMic();
+  el('timer').textContent = '00:00';
+  inspectEnvironment();
+}
+
+el('cameraButton').addEventListener('click', toggleCamera);
+el('micButton').addEventListener('click', toggleMic);
+el('sessionButton').addEventListener('click', toggleSession);
+el('stopButton').addEventListener('click', stopAll);
+window.addEventListener('pagehide', stopAll);
+inspectEnvironment();
+</script>
+</body>
+</html>
